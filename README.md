@@ -73,7 +73,7 @@ Tests, and a replay of the practice night (Night 0) against the app:
 | `GROQ_MODEL` | comma-separated list, default `openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b` |
 | `GEMINI_MODEL` | comma-separated list, default `gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.8-flash` |
 | `AI_PROVIDER_ORDER` | which provider's first model is tried first, default `groq,gemini` |
-| `AI_ATTEMPT_TIMEOUT` | seconds for one AI attempt (default 4.5) |
+| `AI_ATTEMPT_TIMEOUT` | seconds for one AI attempt (default 3.8) |
 | `REQUEST_BUDGET_S` | whole-request budget in seconds (default 7.3, under the 8 s limit) |
 
 ## Assumptions where the problem statement is silent

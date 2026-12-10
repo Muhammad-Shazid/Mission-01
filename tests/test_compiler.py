@@ -427,3 +427,26 @@ async def test_no_second_pass_when_time_is_short():
     with pytest.raises(CompilationFailed):
         await RuleCompiler([a]).compile_ruleset(ruleset(("R-A", 10, True, ATO02)), dl(3.0))
     assert a.calls == 1
+
+
+async def test_gemini_thinking_level_rejection_retries_without_it(monkeypatch):
+    import httpx
+    from app import ai_clients
+    seen = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        seen.append("reasoning_effort" in body)
+        if "reasoning_effort" in body:
+            return httpx.Response(400, json=[{"error": {"code": 400, "message":
+                "Thinking level MINIMAL is not supported for this model. Please retry with other thinking level."}}])
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    p = ai_clients.OpenAICompatProvider("gemini", "https://x.test", "m", "fake-test-key-123", 3.0, "minimal")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(ai_clients, "get_client", lambda: client)
+    try:
+        assert await p.complete("s", "u", time.monotonic() + 3) == "{}"
+    finally:
+        await client.aclose()
+    assert seen == [True, False] and p.reasoning_effort is None
