@@ -106,7 +106,7 @@ environment variables on the host.
 
 | Purpose | Tool / API | Models |
 |---|---|---|
-| Building the project | **Claude Code** (Anthropic): planning, writing and testing the code with the team | Claude Opus 5.5 |
+| Building the project | **Claude Code** (Anthropic) & **Codex** (OpenAI): planning, writing and testing the code with the team | Claude Opus 5.5 & 6.2 Astra|
 | Rule translation, primary | **Groq API** (OpenAI-compatible endpoint) | `openai/gpt-oss-120b`, then `openai/gpt-oss-20b`, `qwen/qwen3.8-27b` |
 | Rule translation, fallback | **Google Gemini API** (OpenAI-compatible endpoint) | `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3.8-flash` |
 
