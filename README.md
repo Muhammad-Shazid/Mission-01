@@ -38,7 +38,8 @@ POST /decide
   (`app/keywords.py`) and the desk's conventions (Rule Language §1.7). The AI's answer is never trusted blindly. Code
   checks every id, operator, value type, decision, reason, freeze and stop. If the output is bad, the next provider
   is tried, still within the 8-second limit. A model that is rate-limited (HTTP 429) is skipped for
-  the time the server asks; an overloaded one (503) for 5 s; a wrong model name or key (401/403/404) for 5 minutes. Translations are cached by their exact text. Customer memos are data
+  the time the server asks; an overloaded one (503) for 2 s; a wrong model name or key (401/403/404) for 5 minutes. If every model is busy, the compiler waits for the first
+  one to free up and tries once more, if at least 2 s of the request's time is left. Translations are cached by their exact text. Customer memos are data
   only and are never sent to the AI.
 - **The rules are applied by plain code, not by the AI.** It uses strict typing (booleans are not numbers),
   missing-fact semantics, and NFC with lower case for `contains_any`.
@@ -69,8 +70,8 @@ Tests, and a replay of the practice night (Night 0) against the app:
 |---|---|
 | `GROQ_API_KEY` | Groq key (primary AI provider). Secret: set it in the host's variables only |
 | `GEMINI_API_KEY` | Google AI Studio key (fallback provider). Secret |
-| `GROQ_MODEL` | comma-separated list, default `openai/gpt-oss-120b,openai/gpt-oss-20b` |
-| `GEMINI_MODEL` | comma-separated list, default `gemini-3.5-flash-lite,gemini-3.1-flash-lite` |
+| `GROQ_MODEL` | comma-separated list, default `openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b` |
+| `GEMINI_MODEL` | comma-separated list, default `gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.8-flash` |
 | `AI_PROVIDER_ORDER` | which provider's first model is tried first, default `groq,gemini` |
 | `AI_ATTEMPT_TIMEOUT` | seconds for one AI attempt (default 4.5) |
 | `REQUEST_BUDGET_S` | whole-request budget in seconds (default 7.3, under the 8 s limit) |
@@ -96,8 +97,8 @@ night. Hosted on Railway.
 
 - **Claude Code** (Anthropic, model Claude Opus 5.5): AI coding assistant used to plan, write and test this code
   with the team.
-- **Groq** `openai/gpt-oss-120b` (primary, `openai/gpt-oss-20b` as last resort) and **Google Gemini**
-  `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` (fallbacks): hosted models
+- **Groq** `openai/gpt-oss-120b` (primary; `openai/gpt-oss-20b` and `qwen/qwen3.8-27b` as last resorts) and **Google Gemini**
+  `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` / `gemini-3.8-flash` (fallbacks): hosted models
   that translate the risk desk's English rules into exact rules at run time.
 
 ## Credits

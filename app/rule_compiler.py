@@ -23,7 +23,8 @@ from app.models import DECISIONS, RULE_REASONS, CompilationFailed, CompiledRule,
 log = logging.getLogger("night_watch.compiler")
 
 COMPILER_VERSION = "nw-compiler-1"
-MIN_ATTEMPT_TIME = 0.3  # do not start a provider attempt with less time than this left
+MIN_ATTEMPT_TIME = 0.3
+SECOND_PASS_MIN_TIME = 2.0  # a second pass over the models only starts with this much time left  # do not start a provider attempt with less time than this left
 MAX_DEPTH = 8
 MAX_PARALLEL_REQUESTS = 8
 
@@ -153,7 +154,7 @@ def cooldown_for(status, message: str) -> float:
             return min(60.0, int(m.group(1) or 0) * 60 + float(m.group(2)) + 0.5)
         return 20.0
     if status in (500, 502, 503, 504):
-        return 5.0
+        return 2.0
     if status in (401, 403, 404):
         return 300.0
     return 0.0
@@ -444,57 +445,70 @@ class RuleCompiler:
         user, keys = build_user_prompt(texts)
         soft_result: dict | None = None
         soft_provider = None
-        for provider in self.providers:
-            pname = f"{getattr(provider, 'name', '?')}/{getattr(provider, 'model', '?')}"
-            if self._cooldown.get(id(provider), 0.0) > time.monotonic():
-                log.info("compiler: %s cooling down, skipped", pname)
-                continue
-            remaining = deadline - time.monotonic()
-            if remaining < MIN_ATTEMPT_TIME:
-                log.warning("compiler: %.2fs left, not starting %s", remaining, pname)
-                break
-            attempt_limit = float(getattr(provider, "attempt_timeout", remaining) or remaining)
-            attempt_deadline = time.monotonic() + min(remaining, attempt_limit)
-            t0 = time.monotonic()
-            try:
-                await asyncio.wait_for(self._sem.acquire(), timeout=max(0.01, attempt_deadline - t0))
-            except asyncio.TimeoutError:
-                log.warning("compiler: %s skipped, too many parallel compile requests", pname)
-                continue
-            try:
-                content = await asyncio.wait_for(
-                    provider.complete(SYSTEM_PROMPT, user, attempt_deadline),
-                    timeout=max(0.01, attempt_deadline - time.monotonic()),
-                )
-            except asyncio.TimeoutError:
-                log.warning("compiler: %s timeout after %.2fs", pname, time.monotonic() - t0)
-                continue
-            except Exception as e:
-                status = getattr(e, "status", None)
-                log.warning("compiler: %s failed (status=%s): %s", pname, status, str(e)[:300])
-                pause = cooldown_for(status, str(e))
-                if pause:
-                    self._cooldown[id(provider)] = time.monotonic() + pause
-                    log.warning("compiler: %s paused for %.0fs", pname, pause)
-                continue
-            finally:
-                self._sem.release()
-            try:
-                results, soft = validate_output(_parse_json(content), texts, keys)
-            except InvalidOutput as e:
-                log.warning("compiler: %s gave an invalid answer: %s", pname, e)
-                continue
-            elapsed = time.monotonic() - t0
-            if soft:
-                log.warning("compiler: %s answer has doubtful quoted values: %s", pname, "; ".join(soft))
-                if soft_result is None:
-                    soft_result, soft_provider = results, pname
-                continue
-            log.info("compiler: %s compiled %d text(s) in %.2fs", pname, len(texts), elapsed)
-            for t, entry in results.items():
-                self._cache[(COMPILER_VERSION, t)] = entry
-            self.last_provider = pname
-            return results
+        for pass_no in range(2):
+            if pass_no == 1:
+                # every model failed or was cooling down: if one becomes free again soon enough,
+                # wait for it and try once more within this request's own deadline
+                if soft_result is not None:
+                    break
+                now = time.monotonic()
+                ends = [t for t in self._cooldown.values() if t > now]
+                wake = min(ends) if ends else now
+                if wake + SECOND_PASS_MIN_TIME > deadline:
+                    break
+                log.info("compiler: all models busy, waiting %.1fs for a second pass", wake - now)
+                await asyncio.sleep(max(0.0, wake - now))
+            for provider in self.providers:
+                pname = f"{getattr(provider, 'name', '?')}/{getattr(provider, 'model', '?')}"
+                if self._cooldown.get(id(provider), 0.0) > time.monotonic():
+                    log.info("compiler: %s cooling down, skipped", pname)
+                    continue
+                remaining = deadline - time.monotonic()
+                if remaining < MIN_ATTEMPT_TIME:
+                    log.warning("compiler: %.2fs left, not starting %s", remaining, pname)
+                    break
+                attempt_limit = float(getattr(provider, "attempt_timeout", remaining) or remaining)
+                attempt_deadline = time.monotonic() + min(remaining, attempt_limit)
+                t0 = time.monotonic()
+                try:
+                    await asyncio.wait_for(self._sem.acquire(), timeout=max(0.01, attempt_deadline - t0))
+                except asyncio.TimeoutError:
+                    log.warning("compiler: %s skipped, too many parallel compile requests", pname)
+                    continue
+                try:
+                    content = await asyncio.wait_for(
+                        provider.complete(SYSTEM_PROMPT, user, attempt_deadline),
+                        timeout=max(0.01, attempt_deadline - time.monotonic()),
+                    )
+                except asyncio.TimeoutError:
+                    log.warning("compiler: %s timeout after %.2fs", pname, time.monotonic() - t0)
+                    continue
+                except Exception as e:
+                    status = getattr(e, "status", None)
+                    log.warning("compiler: %s failed (status=%s): %s", pname, status, str(e)[:300])
+                    pause = cooldown_for(status, str(e))
+                    if pause:
+                        self._cooldown[id(provider)] = time.monotonic() + pause
+                        log.warning("compiler: %s paused for %.0fs", pname, pause)
+                    continue
+                finally:
+                    self._sem.release()
+                try:
+                    results, soft = validate_output(_parse_json(content), texts, keys)
+                except InvalidOutput as e:
+                    log.warning("compiler: %s gave an invalid answer: %s", pname, e)
+                    continue
+                elapsed = time.monotonic() - t0
+                if soft:
+                    log.warning("compiler: %s answer has doubtful quoted values: %s", pname, "; ".join(soft))
+                    if soft_result is None:
+                        soft_result, soft_provider = results, pname
+                    continue
+                log.info("compiler: %s compiled %d text(s) in %.2fs", pname, len(texts), elapsed)
+                for t, entry in results.items():
+                    self._cache[(COMPILER_VERSION, t)] = entry
+                self.last_provider = pname
+                return results
         if soft_result is not None:
             log.warning("compiler: using %s answer despite doubtful quoted values (not cached)", soft_provider)
             self.last_provider = soft_provider

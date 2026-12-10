@@ -174,10 +174,11 @@ async def test_timeout_then_fallback():
 
 
 async def test_all_fail():
-    g = FakeProvider("groq", [ProviderError("HTTP 500", status=500)])
-    m = FakeProvider("gemini", ["badjson"])
+    g = FakeProvider("groq", [ProviderError("HTTP 500", status=500)] * 2)
+    m = FakeProvider("gemini", ["badjson"] * 2)
     with pytest.raises(CompilationFailed):
         await RuleCompiler([g, m]).compile_ruleset(ruleset(("A", 1, True, ATO02)), dl())
+    assert m.calls == 2  # one second pass, then it gives up
 
 
 async def test_deadline_near_fails_fast():
@@ -284,7 +285,7 @@ async def test_validation_rejects_missing_or_extra_keys():
 
     for beh in (missing, dup):
         with pytest.raises(CompilationFailed):
-            await RuleCompiler([FakeProvider("groq", [beh])]).compile_ruleset(ruleset(("X", 1, True, TEXT_X)), dl())
+            await RuleCompiler([FakeProvider("groq", [beh, beh])]).compile_ruleset(ruleset(("X", 1, True, TEXT_X)), dl())
 
 
 def test_validate_condition_details():
@@ -396,7 +397,7 @@ async def test_overloaded_then_next_model_answers():
 
 def test_cooldown_times():
     assert 20 < rc.cooldown_for(429, "Please try again in 20.9025s.") < 22
-    assert rc.cooldown_for(503, "") == 5.0
+    assert rc.cooldown_for(503, "") == 2.0
     assert rc.cooldown_for(404, "") == 300.0
     assert rc.cooldown_for(400, "") == 0.0
 
@@ -413,3 +414,16 @@ def test_model_lists_and_order(monkeypatch):
     assert names == ["big", "fast", "slow", "small"]
     monkeypatch.setenv("AI_PROVIDER_ORDER", "gemini,groq")
     assert [p.model for p in ai_clients.build_providers_from_env()] == ["fast", "big", "small", "slow"]
+
+
+async def test_second_pass_after_short_overload():
+    a = FakeProvider("gemini", [ProviderError("HTTP 503: high demand", status=503), "ok"])
+    rs = await RuleCompiler([a]).compile_ruleset(ruleset(("R-A", 10, True, ATO02)), dl(7.0))
+    assert [r.id for r in rs.rules] == ["R-A"] and a.calls == 2
+
+
+async def test_no_second_pass_when_time_is_short():
+    a = FakeProvider("gemini", [ProviderError("HTTP 503: high demand", status=503), "ok"])
+    with pytest.raises(CompilationFailed):
+        await RuleCompiler([a]).compile_ruleset(ruleset(("R-A", 10, True, ATO02)), dl(3.0))
+    assert a.calls == 1

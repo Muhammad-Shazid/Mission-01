@@ -18,8 +18,8 @@ log = logging.getLogger("night_watch.compiler")
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b,openai/gpt-oss-20b"
-DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite,gemini-3.1-flash-lite"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b,openai/gpt-oss-20b,qwen/qwen3.8-27b"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.8-flash"
 DEFAULT_ATTEMPT_TIMEOUT = 4.5
 
 _ENV_LOADED = False
