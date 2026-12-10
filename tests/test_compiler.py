@@ -374,3 +374,42 @@ async def test_openai_compat_provider_with_mock_transport(monkeypatch):
     with pytest.raises(ProviderError) as ei:
         await p.complete("s", "u", dl())
     assert ei.value.status == 429
+
+
+# ------------------------------------------------------------------ cooldowns and model lists
+
+async def test_rate_limited_provider_is_skipped_until_its_cooldown_ends():
+    g = FakeProvider("groq", [ProviderError("HTTP 429: Please try again in 20.9s.", status=429)])
+    m = FakeProvider("gemini", ["ok", "ok"])
+    c = RuleCompiler([g, m])
+    await c.compile_ruleset(ruleset(("R-A", 10, True, ATO02)), dl())
+    await c.compile_ruleset(ruleset(("R-B", 10, True, ATO03)), dl())
+    assert g.calls == 1 and m.calls == 2  # the second compile never waited on the rate-limited one
+
+
+async def test_overloaded_then_next_model_answers():
+    a = FakeProvider("gemini", [ProviderError("HTTP 503: high demand", status=503)])
+    b = FakeProvider("gemini2", ["ok"])
+    rs = await RuleCompiler([a, b]).compile_ruleset(ruleset(("R-A", 10, True, ATO02)), dl())
+    assert [r.id for r in rs.rules] == ["R-A"] and b.calls == 1
+
+
+def test_cooldown_times():
+    assert 20 < rc.cooldown_for(429, "Please try again in 20.9025s.") < 22
+    assert rc.cooldown_for(503, "") == 5.0
+    assert rc.cooldown_for(404, "") == 300.0
+    assert rc.cooldown_for(400, "") == 0.0
+
+
+def test_model_lists_and_order(monkeypatch):
+    from app import ai_clients
+    monkeypatch.setattr(ai_clients, "load_env_file", lambda *a, **k: None)
+    monkeypatch.setenv("GROQ_API_KEY", "g")
+    monkeypatch.setenv("GEMINI_API_KEY", "m")
+    monkeypatch.setenv("GROQ_MODEL", "big,small")
+    monkeypatch.setenv("GEMINI_MODEL", "fast,slow")
+    monkeypatch.delenv("AI_PROVIDER_ORDER", raising=False)
+    names = [p.model for p in ai_clients.build_providers_from_env()]
+    assert names == ["big", "fast", "slow", "small"]
+    monkeypatch.setenv("AI_PROVIDER_ORDER", "gemini,groq")
+    assert [p.model for p in ai_clients.build_providers_from_env()] == ["fast", "big", "small", "slow"]

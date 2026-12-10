@@ -141,6 +141,24 @@ Output: {j(EXAMPLE_OUTPUT)}
 SYSTEM_PROMPT = build_system_prompt()
 
 
+_RETRY_IN = re.compile(r"try again in (?:(\d+)m)?([\d.]+)s", re.I)
+
+
+def cooldown_for(status, message: str) -> float:
+    """How long to skip a provider after a failure: rate limits for the time the server asks
+    (capped), overload briefly, a wrong model or key for long, other errors not at all."""
+    if status == 429:
+        m = _RETRY_IN.search(message or "")
+        if m:
+            return min(60.0, int(m.group(1) or 0) * 60 + float(m.group(2)) + 0.5)
+        return 20.0
+    if status in (500, 502, 503, 504):
+        return 5.0
+    if status in (401, 403, 404):
+        return 300.0
+    return 0.0
+
+
 def build_user_prompt(texts: tuple[str, ...]) -> tuple[str, list[str]]:
     keys = [f"t{i + 1}" for i in range(len(texts))]
     payload = {"texts": [{"key": k, "text": t} for k, t in zip(keys, texts)]}
@@ -340,6 +358,7 @@ class RuleCompiler:
         self._cache: dict[tuple[str, str], tuple] = {}
         self._inflight: dict[tuple[str, ...], asyncio.Future] = {}
         self._sem: asyncio.Semaphore | None = None
+        self._cooldown: dict[int, float] = {}  # id(provider) -> monotonic time it may be used again
         self.last_provider: str | None = None
 
     # -- public
@@ -427,6 +446,9 @@ class RuleCompiler:
         soft_provider = None
         for provider in self.providers:
             pname = f"{getattr(provider, 'name', '?')}/{getattr(provider, 'model', '?')}"
+            if self._cooldown.get(id(provider), 0.0) > time.monotonic():
+                log.info("compiler: %s cooling down, skipped", pname)
+                continue
             remaining = deadline - time.monotonic()
             if remaining < MIN_ATTEMPT_TIME:
                 log.warning("compiler: %.2fs left, not starting %s", remaining, pname)
@@ -450,6 +472,10 @@ class RuleCompiler:
             except Exception as e:
                 status = getattr(e, "status", None)
                 log.warning("compiler: %s failed (status=%s): %s", pname, status, str(e)[:300])
+                pause = cooldown_for(status, str(e))
+                if pause:
+                    self._cooldown[id(provider)] = time.monotonic() + pause
+                    log.warning("compiler: %s paused for %.0fs", pname, pause)
                 continue
             finally:
                 self._sem.release()

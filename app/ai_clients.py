@@ -18,8 +18,8 @@ log = logging.getLogger("night_watch.compiler")
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
-DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b,openai/gpt-oss-20b"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite,gemini-3.1-flash-lite"
 DEFAULT_ATTEMPT_TIMEOUT = 4.5
 
 _ENV_LOADED = False
@@ -181,35 +181,40 @@ def _float_env(name: str, default: float) -> float:
         return default
 
 
+def _models(env_name: str, default: str) -> list[str]:
+    raw = os.environ.get(env_name, "").strip() or default
+    return [m.strip() for m in raw.split(",") if m.strip()]
+
+
 def build_providers_from_env(only: str | None = None) -> list[OpenAICompatProvider]:
-    """Groq first, then Gemini; a provider with no key is skipped. `only` = "groq" | "gemini"."""
+    """Every configured model is one provider. GROQ_MODEL / GEMINI_MODEL may list several models,
+    comma-separated. Order: the first model of each provider (AI_PROVIDER_ORDER, default groq,gemini),
+    then the remaining models in reverse provider order
+    (so with the default the second Gemini model comes before the second Groq model). A provider with no key is skipped.
+    `only` = "groq" | "gemini" keeps just that provider's models."""
     load_env_file()
     attempt = _float_env("AI_ATTEMPT_TIMEOUT", DEFAULT_ATTEMPT_TIMEOUT)
-    providers: list[OpenAICompatProvider] = []
+    per_kind: dict[str, list[OpenAICompatProvider]] = {}
     groq_key = os.environ.get("GROQ_API_KEY", "").strip()
     if groq_key and only in (None, "groq"):
-        providers.append(
-            OpenAICompatProvider(
-                "groq",
-                os.environ.get("GROQ_BASE_URL", "").strip() or GROQ_BASE_URL,
-                os.environ.get("GROQ_MODEL", "").strip() or DEFAULT_GROQ_MODEL,
-                groq_key,
-                attempt,
-                os.environ.get("GROQ_REASONING_EFFORT", "low").strip(),
-            )
-        )
+        per_kind["groq"] = [
+            OpenAICompatProvider("groq", os.environ.get("GROQ_BASE_URL", "").strip() or GROQ_BASE_URL, m,
+                                 groq_key, attempt, os.environ.get("GROQ_REASONING_EFFORT", "low").strip())
+            for m in _models("GROQ_MODEL", DEFAULT_GROQ_MODEL)
+        ]
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if gemini_key and only in (None, "gemini"):
-        providers.append(
-            OpenAICompatProvider(
-                "gemini",
-                os.environ.get("GEMINI_BASE_URL", "").strip() or GEMINI_BASE_URL,
-                os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL,
-                gemini_key,
-                attempt,
-                os.environ.get("GEMINI_REASONING_EFFORT", "minimal").strip(),
-            )
-        )
+        per_kind["gemini"] = [
+            OpenAICompatProvider("gemini", os.environ.get("GEMINI_BASE_URL", "").strip() or GEMINI_BASE_URL, m,
+                                 gemini_key, attempt, os.environ.get("GEMINI_REASONING_EFFORT", "minimal").strip())
+            for m in _models("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
+        ]
+    order = [k.strip() for k in (os.environ.get("AI_PROVIDER_ORDER", "") or "groq,gemini").split(",")]
+    order = [k for k in order if k in per_kind] + [k for k in per_kind if k not in order]
+    providers = [per_kind[k][0] for k in order]
+    providers += [p for k in reversed(order) for p in per_kind[k][1:]]
     if not providers:
         log.warning("compiler: no AI provider configured (GROQ_API_KEY / GEMINI_API_KEY empty)")
+    else:
+        log.info("compiler: provider order %s", [f"{p.name}/{p.model}" for p in providers])
     return providers
